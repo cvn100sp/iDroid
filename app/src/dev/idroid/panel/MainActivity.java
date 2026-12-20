@@ -16,9 +16,6 @@ import android.view.WindowManager;
 import android.window.BackEvent;
 import android.window.OnBackAnimationCallback;
 import android.window.OnBackInvokedDispatcher;
-import android.app.UiModeManager;
-import android.content.pm.ActivityInfo;
-import android.content.res.Configuration;
 
 /**
  * The iPhone (or the Apple Watch: Device) that runs on this device: boots it (Kernel) and shows its screen, on the whole
@@ -29,7 +26,6 @@ public final class MainActivity extends Activity {
     static final String ACTION_MAC_RESTARTED = "dev.idroid.panel.MAC_RESTARTED";
     /** Wait before re-hiding unexpectedly visible bars so transient swipe peeks are not fought. */
     private static final long IMMERSIVE_REHIDE_DELAY_MS = 2000;
-    private Device device;
 
     private final android.os.Handler volumeHandler = new android.os.Handler(android.os.Looper.getMainLooper());
     private final Gamepad gamepad = new Gamepad(volumeHandler);
@@ -345,15 +341,7 @@ public final class MainActivity extends Activity {
         audio = getSystemService(android.media.AudioManager.class);
         maxVolume = Math.max(1, audio.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC));
         sentVolume = getSharedPreferences("volume", MODE_PRIVATE).getFloat("sent", -1);
-        device = Device.current(this);
-        android.util.Log.d("iDroidOrientation",
-                "Device=" + device
-                        + ", smallestWidthDp="
-                        + getResources().getConfiguration().smallestScreenWidthDp
-                        + ", widthDp="
-                        + getResources().getConfiguration().screenWidthDp
-                        + ", heightDp="
-                        + getResources().getConfiguration().screenHeightDp);
+        Device device = Device.current(this);
         watch = device == Device.WATCH;
         mac = device == Device.MAC;
         lastDensityDpi = getResources().getConfiguration().densityDpi;
@@ -369,14 +357,7 @@ public final class MainActivity extends Activity {
         panel = new PanelView(this);
         if (orientationLock != null) {
             panel.onOrientationResynced(orientationLock::onOrientationSettled);
-            //Fixed squared view when Device is TAB
-            int initialOrientation = orientationLock.initialRequestedOrientation();
-
-            if (device == Device.PAD) {
-                initialOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE;
-            }
-
-            applyRequestedOrientation(initialOrientation);
+            applyRequestedOrientation(orientationLock.initialRequestedOrientation());
         }
         link = new PanelLink(panel, this, gamepad);
         panel.setLink(link);
@@ -411,8 +392,6 @@ public final class MainActivity extends Activity {
         overlayParams.gravity = android.view.Gravity.TOP | android.view.Gravity.CENTER_HORIZONTAL;
         root.addView(performance, overlayParams);
         setContentView(root);
-        root.post(() -> android.util.Log.d("iDroidOrientation",
-                "Root size: " + root.getWidth() + "x" + root.getHeight()));
         if (device == Device.PHONE && hasPip(this)) panel.onLayout(this::updatePip);
         if (Build.VERSION.SDK_INT >= 30) installImmersiveInsetsListener();
         applyImmersiveMode();
@@ -888,25 +867,11 @@ public final class MainActivity extends Activity {
     }
 
     private void applyRequestedOrientation(int orientation) {
-        if (watch || mac || isFinishing() || isDestroyed()
-                || isInPictureInPictureMode()) return;
-
+        if (watch || mac || isFinishing() || isDestroyed() || isInPictureInPictureMode()) return;
         if (orientation != appliedOrientation) {
             appliedOrientation = orientation;
-
-            if (device == Device.PAD) {
-                // Tablet: always use landscape
-                panel.setPortraitLocked(false);
-                setRequestedOrientation(
-                        ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-                );
-            } else {
-                // Phone: follow guest orientation
-                panel.setPortraitLocked(
-                        orientation == ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
-                );
-                setRequestedOrientation(orientation);
-            }
+            panel.setPortraitLocked(orientation == android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
+            setRequestedOrientation(orientation);
         }
     }
 
@@ -1170,7 +1135,7 @@ public final class MainActivity extends Activity {
 
     private void showBootFailure(PanelLink startLink, Kernel.State state, boolean gpu) {
         if (link != startLink || isFinishing() || isDestroyed()) return;
-        device = Device.current(this);
+        Device device = Device.current(this);
         String detail;
         if (state == Kernel.State.NO_FIRMWARE)
             detail = getString(R.string.first_boot_no_firmware);
