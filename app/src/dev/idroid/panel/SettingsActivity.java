@@ -74,7 +74,7 @@ public final class SettingsActivity extends Activity {
     private boolean showDesktopSetup;
     private boolean resumedOnce;
     private boolean micEnabled, cellularGranted;
-    private boolean restartingMac;
+    private boolean macRestartPromptShown;
     private Dialogs.Modal sileoProgress;
     private android.animation.ValueAnimator revealAnim;
     private View revealTarget;
@@ -195,6 +195,7 @@ public final class SettingsActivity extends Activity {
         // one-time result once on this resumed page.
         resumedInstance = new java.lang.ref.WeakReference<>(this);
         deliverSafeBootResult(this);
+        deliverMacRestartOperation(this);
         syncSileoProgress();
         if (page == Page.ABOUT) {
             if (updateDetail != null && (checking || updateFinished)) applyUpdateResult(updateDetail);
@@ -233,6 +234,17 @@ public final class SettingsActivity extends Activity {
     private static boolean checking, collecting, shuttingDown;
     private static SileoOperation sileoOperation;
     private static SafeBootOperation safeBootOperation;
+
+    private static MacRestartOperation macRestartOperation;
+
+    private static final class MacRestartOperation {
+        static final int PROBING = 0, CONFIRMATION = 1, RESTARTING = 2, FINISHED = 3;
+        volatile int stage = PROBING;
+        volatile String desiredSpec;
+        volatile String runningSpec;
+        volatile String error;
+        boolean delivered;
+    }
 
     private static final class SafeBootOperation {
         volatile boolean finished;
@@ -2804,9 +2816,9 @@ public final class SettingsActivity extends Activity {
             ui.label(launchBody, getString(R.string.mac_desktop_launch_external_note), 14, GREY);
         }
         Button startBtn = ui.button(launchBody,
-                getString(restartingMac ? R.string.mac_desktop_restarting : R.string.mac_desktop_start),
+                getString(macRestartPending() ? R.string.mac_desktop_restarting : R.string.mac_desktop_start),
                 v -> startMacDesktop(cfg));
-        startBtn.setEnabled(!restartingMac);
+        startBtn.setEnabled(!macRestartPending());
         ui.primary(startBtn);
         LinearLayout.LayoutParams startLp = (LinearLayout.LayoutParams) startBtn.getLayoutParams();
         startLp.width = LinearLayout.LayoutParams.MATCH_PARENT;
@@ -3208,44 +3220,83 @@ public final class SettingsActivity extends Activity {
         });
     }
 
+    private boolean macRestartPending() {
+        MacRestartOperation operation = macRestartOperation;
+        return operation != null && operation.stage != MacRestartOperation.FINISHED;
+    }
+
     private void startMacDesktop(MacDesktop.Config cfg) {
-        if (restartingMac) return;
+        if (macRestartPending()) return;
         cfg.enabled = true;
         MacDesktopPrefs.save(this, cfg);
         final android.content.Context app = getApplicationContext();
-        final String desiredSpec = Kernel.effectiveMacPanelSpec(app);
+        final MacRestartOperation operation = new MacRestartOperation();
+        operation.desiredSpec = Kernel.effectiveMacPanelSpec(app);
+        macRestartOperation = operation;
+        render();
+
         new Thread(() -> {
-            final String runningSpec = Kernel.probeRunningMacPanelSpec(app);
-            runOnUiThread(() -> {
-                if (isFinishing() || isDestroyed()) return;
-                if (!BootStats.macDesktopRestartNeeded(runningSpec, desiredSpec)) {
-                    openMainActivity();
-                    return;
-                }
-                String body = runningSpec.isEmpty()
-                        ? getString(R.string.mac_desktop_restart_body_unknown, desiredSpec)
-                        : getString(R.string.mac_desktop_restart_body, runningSpec);
-                Dialogs.danger(Dialogs.builder(this)
-                        .setTitle(getString(R.string.mac_desktop_restart_title, desiredSpec))
-                        .setMessage(body)
-                        .setNegativeButton(R.string.mac_desktop_open_without_restart, (d, w) -> openMainActivity())
-                        .setPositiveButton(R.string.mac_desktop_restart_now, (d, w) -> {
-                            if (restartingMac) return;
-                            restartingMac = true;
-                            render();
-                            new Thread(() -> {
-                                Kernel.restartMac(app);
-                                runOnUiThread(() -> {
-                                    restartingMac = false;
-                                    if (!isFinishing() && !isDestroyed()) reopenMainActivityAfterRestart();
-                                });
-                            }, "restart-mac").start();
-                        })
-                        .show());
-            });
+            String runningSpec = Kernel.probeRunningMacPanelSpec(app);
+            operation.runningSpec = runningSpec;
+            operation.stage = MacRestartOperation.CONFIRMATION;
+            SettingsActivity target = activeInstance();
+            if (target != null) target.runOnUiThread(() -> deliverMacRestartOperation(target));
         }, "probe-mac").start();
     }
 
+    /** Reconnect the in-flight probe/restart to the currently resumed Settings screen. */
+    private static void deliverMacRestartOperation(SettingsActivity target) {
+        MacRestartOperation operation = macRestartOperation;
+        if (operation == null || target.isFinishing() || target.isDestroyed()) return;
+
+        if (operation.stage == MacRestartOperation.CONFIRMATION) {
+            if (target.macRestartPromptShown) return;
+            target.macRestartPromptShown = true;
+            String body = operation.runningSpec == null || operation.runningSpec.isEmpty()
+                    ? target.getString(R.string.mac_desktop_restart_body_unknown, operation.desiredSpec)
+                    : target.getString(R.string.mac_desktop_restart_body, operation.runningSpec);
+            Dialogs.danger(Dialogs.builder(target)
+                    .setTitle(target.getString(R.string.mac_desktop_restart_title, operation.desiredSpec))
+                    .setMessage(body)
+                    .setNegativeButton(R.string.mac_desktop_open_without_restart, (d, w) -> {
+                        if (macRestartOperation != operation) return;
+                        macRestartOperation = null;
+                        target.openMainActivity();
+                    })
+                    .setPositiveButton(R.string.mac_desktop_restart_now, (d, w) -> {
+                        if (macRestartOperation != operation
+                                || operation.stage != MacRestartOperation.CONFIRMATION) return;
+                        operation.stage = MacRestartOperation.RESTARTING;
+                        target.render();
+                        final android.content.Context app = target.getApplicationContext();
+                        new Thread(() -> {
+                            String failure = null;
+                            try {
+                                Kernel.restartMac(app);
+                            } catch (RuntimeException e) {
+                                failure = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
+                            }
+                            operation.error = failure;
+                            operation.stage = MacRestartOperation.FINISHED;
+                            SettingsActivity current = activeInstance();
+                            if (current != null) current.runOnUiThread(() -> deliverMacRestartOperation(current));
+                        }, "restart-mac").start();
+                    })
+                    .show());
+            return;
+        }
+
+        if (operation.stage == MacRestartOperation.FINISHED && !operation.delivered) {
+            operation.delivered = true;
+            macRestartOperation = null;
+            if (operation.error == null) {
+                target.reopenMainActivityAfterRestart();
+            } else {
+                android.widget.Toast.makeText(target, operation.error, android.widget.Toast.LENGTH_LONG).show();
+                target.render();
+            }
+        }
+    }
 
     private void safeStart() {
         if (safeBootOperation != null && !safeBootOperation.finished || deleting) return;
