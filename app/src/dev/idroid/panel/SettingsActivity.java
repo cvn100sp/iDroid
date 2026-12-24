@@ -75,6 +75,7 @@ public final class SettingsActivity extends Activity {
     private boolean resumedOnce;
     private boolean micEnabled, cellularGranted;
     private boolean restartingMac;
+    private Dialogs.Modal sileoProgress;
     private android.animation.ValueAnimator revealAnim;
     private View revealTarget;
     private android.graphics.drawable.Drawable revealRestoreBg;
@@ -193,6 +194,7 @@ public final class SettingsActivity extends Activity {
         // was covered (or may finish while this one is active). Adopt state and deliver any
         // one-time result once on this resumed page.
         resumedInstance = new java.lang.ref.WeakReference<>(this);
+        syncSileoProgress();
         if (page == Page.ABOUT) {
             if (updateDetail != null && (checking || updateFinished)) applyUpdateResult(updateDetail);
             deliverPendingUpdateOffer(this);
@@ -224,9 +226,21 @@ public final class SettingsActivity extends Activity {
         if (displayManager != null) displayManager.unregisterDisplayListener(desktopDisplayListener);
         if (panelPrefs != null) panelPrefs.unregisterOnSharedPreferenceChangeListener(panelPrefListener);
         if (crashes != null) crashes.dismiss();
+        dismissSileoProgress();
         super.onStop();
     }
     private static boolean checking, collecting, shuttingDown;
+    private static SileoOperation sileoOperation;
+
+    /** Download state outlives SettingsActivity; only the currently resumed screen owns its dialog. */
+    private static final class SileoOperation {
+        final java.util.concurrent.atomic.AtomicBoolean cancelled = new java.util.concurrent.atomic.AtomicBoolean();
+        volatile int percent;
+        volatile boolean finished;
+        volatile String error;
+        volatile String preferenceKey;
+    }
+
     private static java.lang.ref.WeakReference<SettingsActivity> resumedInstance =
             new java.lang.ref.WeakReference<>(null);
     // The channel and outcome of the latest update check, kept beside the guard so a newly
@@ -1521,48 +1535,84 @@ public final class SettingsActivity extends Activity {
                     v -> deleteSystem());
     }
 
-    /** Fetches the bootstrap and Sileo from their projects; the setting goes on when both are there. */
+    /** Fetches the bootstrap and Sileo; the operation survives Activity recreation. */
     private void downloadSileo(java.io.File home, android.content.SharedPreferences prefs, String key) {
-        java.util.concurrent.atomic.AtomicBoolean cancelled = new java.util.concurrent.atomic.AtomicBoolean();
-        Dialogs.Modal progress = Dialogs.builder(this)
-                .setTitle(R.string.settings_sileo)
-                .setMessage(getString(R.string.settings_sileo_downloading, 0))
-                .setCancelable(false)
-                .setNegativeButton(android.R.string.cancel, (dialog, which) -> cancelled.set(true))
-                .show();
+        if (sileoOperation != null && !sileoOperation.finished) {
+            syncSileoProgress();
+            return;
+        }
+        final SileoOperation operation = new SileoOperation();
+        operation.preferenceKey = key;
+        sileoOperation = operation;
+        syncSileoProgress();
+
+        final android.content.Context app = getApplicationContext();
         java.io.File fwprep = new java.io.File(getApplicationInfo().nativeLibraryDir, "libfwprep.so");
         String agent = "iDroid/" + UpdateCheck.currentVersion(this);
         new Thread(() -> {
             String error = null;
             try {
-                int[] shown = {0};
                 SileoDownload.fetch(SileoDownload.items(fwprep), SileoDownload.dir(home),
                         SileoDownload.https(agent), (done, total) -> {
-                            int percent = (int) (done * 100 / total);
-                            if (percent == shown[0]) return;
-                            shown[0] = percent;
-                            runOnUiThread(() -> progress.setMessage(
-                                    getString(R.string.settings_sileo_downloading, percent)));
-                        }, cancelled);
-            } catch (java.io.IOException e) {
+                            int percent = total > 0 ? (int) (done * 100 / total) : 0;
+                            if (percent == operation.percent) return;
+                            operation.percent = percent;
+                            SettingsActivity target = activeInstance();
+                            if (target != null) target.runOnUiThread(target::syncSileoProgress);
+                        }, operation.cancelled);
+            } catch (java.io.IOException | RuntimeException e) {
                 error = e.getMessage() != null ? e.getMessage() : e.toString();
             }
-            String failure = error;
-            runOnUiThread(() -> {
-                if (isFinishing() || isDestroyed()) return;
-                progress.dismiss();
-                if (failure == null) {
-                    prefs.edit().putBoolean(key, true).apply();
-                    render();
-                } else if (!cancelled.get()) {
-                    Dialogs.builder(this)
-                            .setTitle(R.string.settings_sileo)
-                            .setMessage(getString(R.string.settings_sileo_download_failed, failure))
-                            .setPositiveButton(android.R.string.ok, null)
-                            .show();
-                }
-            });
+
+            operation.error = error;
+            operation.finished = true;
+            if (error == null && !operation.cancelled.get()) {
+                // Commit success independently of the Activity that initiated the download.
+                app.getSharedPreferences("panel", MODE_PRIVATE).edit()
+                        .putBoolean(operation.preferenceKey, true).commit();
+            }
+            SettingsActivity target = activeInstance();
+            if (target != null) target.runOnUiThread(() -> target.finishSileoOperation(operation));
         }, "sileo-download").start();
+    }
+
+    private void syncSileoProgress() {
+        SileoOperation operation = sileoOperation;
+        if (operation == null || operation.finished || page != Page.APPS
+                || isFinishing() || isDestroyed()) return;
+        if (sileoProgress != null && sileoProgress.isShowing()) {
+            sileoProgress.setMessage(getString(R.string.settings_sileo_downloading, operation.percent));
+            return;
+        }
+        sileoProgress = Dialogs.builder(this)
+                .setTitle(R.string.settings_sileo)
+                .setMessage(getString(R.string.settings_sileo_downloading, operation.percent))
+                .setCancelable(false)
+                .setNegativeButton(android.R.string.cancel, (dialog, which) -> operation.cancelled.set(true))
+                .show();
+    }
+
+    private void dismissSileoProgress() {
+        if (sileoProgress != null) {
+            sileoProgress.dismiss();
+            sileoProgress = null;
+        }
+    }
+
+    private void finishSileoOperation(SileoOperation operation) {
+        if (sileoOperation != operation) return;
+        dismissSileoProgress();
+        sileoOperation = null;
+        if (isFinishing() || isDestroyed() || page != Page.APPS) return;
+        if (operation.error == null && !operation.cancelled.get()) {
+            render();
+        } else if (operation.error != null && !operation.cancelled.get()) {
+            Dialogs.builder(this)
+                    .setTitle(R.string.settings_sileo)
+                    .setMessage(getString(R.string.settings_sileo_download_failed, operation.error))
+                    .setPositiveButton(android.R.string.ok, null)
+                    .show();
+        }
     }
 
     private void display() {
