@@ -2817,7 +2817,7 @@ public final class SettingsActivity extends Activity {
             ui.label(launchBody, getString(R.string.mac_desktop_launch_external_note), 14, GREY);
         }
         Button startBtn = ui.button(launchBody,
-                getString(macRestartPending() ? R.string.mac_desktop_restarting : R.string.mac_desktop_start),
+                getString(isMacRestarting() ? R.string.mac_desktop_restarting : R.string.mac_desktop_start),
                 v -> startMacDesktop(cfg));
         startBtn.setEnabled(!macRestartPending());
         ui.primary(startBtn);
@@ -3221,9 +3221,16 @@ public final class SettingsActivity extends Activity {
         });
     }
 
+    /** Any unfinished probe, confirmation, or restart blocks a second launch. */
     private boolean macRestartPending() {
         MacRestartOperation operation = macRestartOperation;
         return operation != null && operation.stage != MacRestartOperation.FINISHED;
+    }
+
+    /** The label should say "restarting" only after the user confirmed the restart. */
+    private boolean isMacRestarting() {
+        MacRestartOperation operation = macRestartOperation;
+        return operation != null && operation.stage == MacRestartOperation.RESTARTING;
     }
 
     private void startMacDesktop(MacDesktop.Config cfg) {
