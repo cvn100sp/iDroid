@@ -604,6 +604,7 @@ public final class SetupActivity extends Activity {
     }
 
     private void gpu() {
+        Gpu.Probe gpu = gpuProbe.result;
         title.setText(words(getText(R.string.gpu_title)));
         if (bootRefused()) text(body, words(getText(R.string.gpu_start_failed)), 16, WHITE);
         else if (gpu != Gpu.Probe.FAILED) text(body, getString(R.string.gpu_body), 16, WHITE);
@@ -631,7 +632,6 @@ public final class SetupActivity extends Activity {
             return;
         }
         // Require a working GPU or explicit CPU consent, including after an inconclusive check.
-        Gpu.Probe gpu = gpuProbe.result;
         boolean blocked = gpu.cpuRendering() && !allowed;
         if (firmwareNext && !blocked) {
             firmwareNext = false;
