@@ -54,10 +54,8 @@ public final class SetupActivity extends Activity {
     private ScrollView scroll;
     private Button back, next;
 
-    // A new guide after a failed boot must not reuse an earlier guide's verdict.
-    private Gpu.Probe gpu;
-    private Device gpuFor;
-    private boolean probing;
+    // Retained only across recreation of this guide. A new guide gets a fresh probe.
+    private GpuProbeState gpuProbe;
 
     // The firmware step's moving parts, updated in place while a download runs.
     private ProgressBar progress;
@@ -79,6 +77,11 @@ public final class SetupActivity extends Activity {
     @Override
     protected void onCreate(Bundle saved) {
         super.onCreate(saved);
+        Object retained = getLastNonConfigurationInstance();
+        gpuProbe = retained instanceof GpuProbeState
+                ? (GpuProbeState) retained : new GpuProbeState();
+        gpuProbe.attach(this);
+
         ui = new Ui(this);
         WHITE = ui.textPrimary;
         GREY = ui.textSecondary;
@@ -130,6 +133,7 @@ public final class SetupActivity extends Activity {
         if (saved != null) {
             step = Step.valueOf(saved.getString("step", Step.WELCOME.name()));
             phantomCommands = saved.getBoolean("phantomCommands");
+            firmwareNext = saved.getBoolean("firmwareNext");
         }
         else if (DownloadService.cleaning())
             step = getIntent().getBooleanExtra(FIRMWARE_STEP, false) ? Step.FIRMWARE : Step.DEVICE;
@@ -145,6 +149,13 @@ public final class SetupActivity extends Activity {
         super.onSaveInstanceState(out);
         out.putString("step", step.name());
         out.putBoolean("phantomCommands", phantomCommands);
+        out.putBoolean("firmwareNext", firmwareNext);
+    }
+
+    @Override
+    public Object onRetainNonConfigurationInstance() {
+        gpuProbe.detach(this);
+        return gpuProbe;
     }
 
     @Override
@@ -431,8 +442,8 @@ public final class SetupActivity extends Activity {
 
     /** Whether iOS will draw on the CPU; null while the GPU has not answered for this device. */
     private Boolean cpuRendering() {
-        if (gpu == null || gpuFor != Device.current(this)) return null;
-        return gpu.cpuRendering();
+        if (gpuProbe.result == null || gpuProbe.device != Device.current(this)) return null;
+        return gpuProbe.result.cpuRendering();
     }
 
     /** The GPU step was come to from the firmware's, which is gone back to once the GPU can draw. */
@@ -503,7 +514,7 @@ public final class SetupActivity extends Activity {
                         finish();
                         return;
                     }
-                    if (!probing) gpu = null;  // asked again: a host for the wallpapers alone now counts
+                    if (!gpuProbe.running) gpuProbe.clear();  // asked again: a host for the wallpapers alone now counts
                     render();
                 })
                 .show();
@@ -531,22 +542,65 @@ public final class SetupActivity extends Activity {
 
     /** Asks the GPU for its answer, as the GPU step does, where it has not been asked for this device. */
     private void askGpu() {
-        if (gpuFor != Device.current(this) && !probing) gpu = null;
-        if (gpu != null || probing) return;
-        probing = true;
-        final android.content.Context app = getApplicationContext();
-        final Device asked = Device.current(this);
-        new Thread(() -> {
-            Gpu.Probe p = Gpu.probe(app);
-            main.post(() -> {
-                gpu = p;
-                gpuFor = asked;
-                probing = false;
-                if (!isFinishing() && !isDestroyed()
-                        && (step == Step.GPU || step == Step.FIRMWARE))
-                    render();
-            });
-        }, "gpu probe").start();
+        Device current = Device.current(this);
+        if (gpuProbe.device != current && !gpuProbe.running) gpuProbe.clear();
+        if (gpuProbe.result != null || gpuProbe.running) return;
+        gpuProbe.start(getApplicationContext(), current);
+    }
+
+    private void onGpuProbeFinished() {
+        if (isFinishing() || isDestroyed()) return;
+        if (gpuProbe.device != Device.current(this)) {
+            askGpu(); // The selected device changed while the previous probe was running.
+        } else if (step == Step.GPU || step == Step.FIRMWARE) {
+            render();
+        }
+    }
+
+    /** The worker and its result survive Activity recreation, but never outlive this guide. */
+    private static final class GpuProbeState {
+        private Device device;
+        private Gpu.Probe result;
+        private boolean running;
+        private java.lang.ref.WeakReference<SetupActivity> owner =
+                new java.lang.ref.WeakReference<>(null);
+
+        synchronized void attach(SetupActivity activity) {
+            owner = new java.lang.ref.WeakReference<>(activity);
+        }
+
+        synchronized void detach(SetupActivity activity) {
+            if (owner.get() == activity) owner.clear();
+        }
+
+        synchronized void clear() {
+            if (running) return;
+            device = null;
+            result = null;
+        }
+
+        void start(android.content.Context app, Device asked) {
+            synchronized (this) {
+                if (running || result != null && device == asked) return;
+                running = true;
+                device = asked;
+                result = null;
+            }
+            new Thread(() -> {
+                Gpu.Probe answer = Gpu.probe(app);
+                SetupActivity activity;
+                synchronized (GpuProbeState.this) {
+                    result = answer;
+                    running = false;
+                    activity = owner.get();
+                }
+                if (activity != null) {
+                    activity.main.post(() -> {
+                        if (activity.gpuProbe == this) activity.onGpuProbeFinished();
+                    });
+                }
+            }, "gpu probe").start();
+        }
     }
 
     private void gpu() {
@@ -568,7 +622,7 @@ public final class SetupActivity extends Activity {
             return;
         }
         askGpu();
-        if (gpu == null || gpuFor != Device.current(this)) {
+        if (gpuProbe.result == null || gpuProbe.device != Device.current(this)) {
             ProgressBar spinner = new ProgressBar(this);
             spinner.setIndeterminateTintList(ColorStateList.valueOf(GREEN));
             body.addView(spinner, wrap(dp(16)));
@@ -577,6 +631,7 @@ public final class SetupActivity extends Activity {
             return;
         }
         // Require a working GPU or explicit CPU consent, including after an inconclusive check.
+        Gpu.Probe gpu = gpuProbe.result;
         boolean blocked = gpu.cpuRendering() && !allowed;
         if (firmwareNext && !blocked) {
             firmwareNext = false;
@@ -607,7 +662,7 @@ public final class SetupActivity extends Activity {
         }
         if (gpu == Gpu.Probe.FAILED) {
             View.OnClickListener retry = v -> {
-                gpu = null;
+                gpuProbe.clear();
                 render();
             };
             if (allowed) button(body, getString(R.string.retry), retry);
