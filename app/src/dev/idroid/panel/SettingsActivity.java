@@ -194,6 +194,7 @@ public final class SettingsActivity extends Activity {
         // was covered (or may finish while this one is active). Adopt state and deliver any
         // one-time result once on this resumed page.
         resumedInstance = new java.lang.ref.WeakReference<>(this);
+        deliverSafeBootResult(this);
         syncSileoProgress();
         if (page == Page.ABOUT) {
             if (updateDetail != null && (checking || updateFinished)) applyUpdateResult(updateDetail);
@@ -231,6 +232,13 @@ public final class SettingsActivity extends Activity {
     }
     private static boolean checking, collecting, shuttingDown;
     private static SileoOperation sileoOperation;
+    private static SafeBootOperation safeBootOperation;
+
+    private static final class SafeBootOperation {
+        volatile boolean finished;
+        volatile String error;
+        boolean delivered;
+    }
 
     /** Download state outlives SettingsActivity; only the currently resumed screen owns its dialog. */
     private static final class SileoOperation {
@@ -3238,10 +3246,9 @@ public final class SettingsActivity extends Activity {
         }, "probe-mac").start();
     }
 
-    private boolean startingSafe;
 
     private void safeStart() {
-        if (startingSafe || deleting) return;
+        if (safeBootOperation != null && !safeBootOperation.finished || deleting) return;
         if (DownloadService.running()) {
             android.widget.Toast.makeText(this, R.string.settings_device_busy, android.widget.Toast.LENGTH_LONG).show();
             return;
@@ -3259,26 +3266,38 @@ public final class SettingsActivity extends Activity {
         Dialogs.builder(this).setTitle(R.string.safe_start).setMessage(R.string.safe_detail)
                 .setNegativeButton(android.R.string.cancel, null)
                 .setPositiveButton(android.R.string.ok, (dialog, which) -> {
-                    if (startingSafe || deleting) return;
-                    startingSafe = true;
+                    if (safeBootOperation != null || deleting) return;
+                    final SafeBootOperation operation = new SafeBootOperation();
+                    safeBootOperation = operation;
                     final android.content.Context app = getApplicationContext();
                     new Thread(() -> {
                         String failure = null;
                         try {
                             if (Kernel.safeBoot(app) != Kernel.State.RUNNING)
-                                failure = getString(R.string.safe_failed);
+                                failure = app.getString(R.string.safe_failed);
                         } catch (java.io.IOException | RuntimeException e) {
-                            failure = getString(R.string.safe_failed) + " " + e.getMessage();
+                            failure = app.getString(R.string.safe_failed) + " " + e.getMessage();
                         }
-                        String error = failure;
-                        runOnUiThread(() -> {
-                            startingSafe = false;
-                            if (isDestroyed() || isFinishing()) return;
-                            if (error == null) reopenMainActivityAfterRestart();
-                            else android.widget.Toast.makeText(this, error, android.widget.Toast.LENGTH_LONG).show();
-                        });
+                        operation.error = failure;
+                        operation.finished = true;
+                        SettingsActivity target = activeInstance();
+                        if (target != null) target.runOnUiThread(() -> deliverSafeBootResult(target));
                     }, "safe boot").start();
                 }).show();
+    }
+
+    /** Deliver the safe-boot outcome once, to whichever Settings instance is currently resumed. */
+    private static void deliverSafeBootResult(SettingsActivity target) {
+        SafeBootOperation operation = safeBootOperation;
+        if (operation == null || !operation.finished || operation.delivered
+                || target.isFinishing() || target.isDestroyed()) return;
+        operation.delivered = true;
+        safeBootOperation = null;
+        if (operation.error == null) {
+            target.reopenMainActivityAfterRestart();
+        } else {
+            android.widget.Toast.makeText(target, operation.error, android.widget.Toast.LENGTH_LONG).show();
+        }
     }
 
     private void openMainActivity() {
