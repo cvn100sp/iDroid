@@ -207,7 +207,7 @@ public final class SettingsActivity extends Activity {
         deliverMacRestartOperation(this);
         SileoOperation sileo = sileoOperation;
         if (sileo != null) {
-            if (sileo.finished && page == Page.APPS) finishSileoOperation(sileo);
+            if (sileo.finished && page == Page.DEVICE) finishSileoOperation(sileo);
             else if (!sileo.finished) syncSileoProgress();
         }
         if (page == Page.ABOUT) {
@@ -1594,8 +1594,10 @@ public final class SettingsActivity extends Activity {
                             int percent = total > 0 ? (int) (done * 100 / total) : 0;
                             if (percent == operation.percent) return;
                             operation.percent = percent;
-                            SettingsActivity target = activeInstance();
-                            if (target != null) target.runOnUiThread(target::syncSileoProgress);
+                            new Handler(Looper.getMainLooper()).post(() -> {
+                                SettingsActivity target = activeInstance();
+                                if (target != null && target.sileoOperation == operation) target.syncSileoProgress();
+                            });
                         }, operation.cancelled);
             } catch (java.io.IOException | RuntimeException e) {
                 error = e.getMessage() != null ? e.getMessage() : e.toString();
@@ -1608,14 +1610,16 @@ public final class SettingsActivity extends Activity {
                 app.getSharedPreferences("panel", MODE_PRIVATE).edit()
                         .putBoolean(operation.preferenceKey, true).commit();
             }
-            SettingsActivity target = activeInstance();
-            if (target != null) target.runOnUiThread(() -> target.finishSileoOperation(operation));
+            new Handler(Looper.getMainLooper()).post(() -> {
+                SettingsActivity target = activeInstance();
+                if (target != null) target.finishSileoOperation(operation);
+            });
         }, "sileo-download").start();
     }
 
     private void syncSileoProgress() {
         SileoOperation operation = sileoOperation;
-        if (operation == null || operation.finished || page != Page.APPS
+        if (operation == null || operation.finished || page != Page.DEVICE
                 || isFinishing() || isDestroyed()) return;
         if (sileoProgress != null && sileoProgress.isShowing()) {
             sileoProgress.setMessage(getString(R.string.settings_sileo_downloading, operation.percent));
@@ -1637,7 +1641,7 @@ public final class SettingsActivity extends Activity {
     }
 
     private void finishSileoOperation(SileoOperation operation) {
-        if (sileoOperation != operation || page != Page.APPS
+        if (sileoOperation != operation || page != Page.DEVICE
                 || isFinishing() || isDestroyed()) return;
         dismissSileoProgress();
         sileoOperation = null;
@@ -3270,8 +3274,10 @@ public final class SettingsActivity extends Activity {
                         ? e.getClass().getSimpleName() : e.getMessage();
                 operation.stage = MacRestartOperation.FINISHED;
             }
-            SettingsActivity target = activeInstance();
-            if (target != null) target.runOnUiThread(() -> deliverMacRestartOperation(target));
+            new Handler(Looper.getMainLooper()).post(() -> {
+                SettingsActivity target = activeInstance();
+                if (target != null) deliverMacRestartOperation(target);
+            });
         }, "probe-mac").start();
     }
 
@@ -3295,20 +3301,24 @@ public final class SettingsActivity extends Activity {
                     .setTitle(target.getString(R.string.mac_desktop_restart_title, operation.desiredSpec))
                     .setMessage(body)
                     .setOnCancelListener(d -> {
-                        if (macRestartOperation != operation
-                                || operation.stage != MacRestartOperation.CONFIRMATION) return;
-                        macRestartOperation = null;
+                        if (macRestartOperation == operation
+                                && operation.stage == MacRestartOperation.CONFIRMATION) {
+                            macRestartOperation = null;
+                        }
                         target.macRestartPromptShown = false;
                         if (!target.isFinishing() && !target.isDestroyed()) target.render();
                     })
+                    .setOnDismissListener(d -> target.macRestartPromptShown = false)
                     .setNegativeButton(R.string.mac_desktop_open_without_restart, (d, w) -> {
                         if (macRestartOperation != operation) return;
                         macRestartOperation = null;
+                        target.macRestartPromptShown = false;
                         target.openMainActivity();
                     })
                     .setPositiveButton(R.string.mac_desktop_restart_now, (d, w) -> {
                         if (macRestartOperation != operation
                                 || operation.stage != MacRestartOperation.CONFIRMATION) return;
+                        target.macRestartPromptShown = false;
                         operation.stage = MacRestartOperation.RESTARTING;
                         target.render();
                         final android.content.Context app = target.getApplicationContext();
@@ -3321,8 +3331,10 @@ public final class SettingsActivity extends Activity {
                             }
                             operation.error = failure;
                             operation.stage = MacRestartOperation.FINISHED;
-                            SettingsActivity current = activeInstance();
-                            if (current != null) current.runOnUiThread(() -> deliverMacRestartOperation(current));
+                            new Handler(Looper.getMainLooper()).post(() -> {
+                                SettingsActivity current = activeInstance();
+                                if (current != null) deliverMacRestartOperation(current);
+                            });
                         }, "restart-mac").start();
                     })
                     .show());
@@ -3374,8 +3386,10 @@ public final class SettingsActivity extends Activity {
                         }
                         operation.error = failure;
                         operation.finished = true;
-                        SettingsActivity target = activeInstance();
-                        if (target != null) target.runOnUiThread(() -> deliverSafeBootResult(target));
+                        new Handler(Looper.getMainLooper()).post(() -> {
+                            SettingsActivity target = activeInstance();
+                            if (target != null) deliverSafeBootResult(target);
+                        });
                     }, "safe boot").start();
                 }).show();
     }
