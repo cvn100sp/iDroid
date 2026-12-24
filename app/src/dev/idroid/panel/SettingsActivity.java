@@ -67,6 +67,14 @@ public final class SettingsActivity extends Activity {
     private final java.util.Map<Integer, String> searchTranslationCache = new java.util.HashMap<>();
     private java.util.List<android.content.res.Resources> searchLocaleResources;
     private int appliedThemeMode = ThemePrefs.SYSTEM;
+
+    private void logRotation(String event) {
+        android.content.res.Configuration config = getResources().getConfiguration();
+        int rotation = getWindowManager().getDefaultDisplay().getRotation();
+        android.util.Log.i("iDroid-Rotation", "SettingsActivity " + event
+                + " orientation=" + config.orientation + " rotation=" + rotation
+                + " changing=" + isChangingConfigurations() + " page=" + page);
+    }
     private boolean appliedMonet;
     private String appliedModel;
     private String textAsset;  // the TEXT page's: an asset of the APK (the licenses)
@@ -150,6 +158,7 @@ public final class SettingsActivity extends Activity {
 
     @Override protected void onResume() {
         super.onResume();
+        logRotation("onResume");
         // Each instance owns its window: a brightness changed on a subpage must follow us
         // back, not snap Home to the override it was created with.
         WindowBrightness.apply(this);
@@ -216,6 +225,7 @@ public final class SettingsActivity extends Activity {
     }
 
     @Override protected void onPause() {
+        logRotation("onPause");
         if (resumedInstance.get() == this) {
             resumedInstance = new java.lang.ref.WeakReference<>(null);
         }
@@ -350,6 +360,7 @@ public final class SettingsActivity extends Activity {
     protected void onCreate(Bundle saved) {
         if (ThemePrefs.monet(this)) setTheme(R.style.Theme_Idroid_Monet);
         super.onCreate(saved);
+        logRotation("onCreate saved=" + (saved != null));
         appliedModel = Device.current(this).model;
         WindowBrightness.apply(this);
         ui = new Ui(this);
@@ -438,6 +449,7 @@ public final class SettingsActivity extends Activity {
         out.putString("text", textAsset);
         out.putBoolean("desktop_setup", showDesktopSetup);
         if (page == Page.MAIN) out.putString("home_query", homeQuery);
+        logRotation("onSaveInstanceState");
     }
 
     private void goBack() {
