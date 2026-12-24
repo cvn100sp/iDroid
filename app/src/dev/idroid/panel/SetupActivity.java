@@ -68,6 +68,17 @@ public final class SetupActivity extends Activity {
     private ImmersiveMode immersive;
     private int appliedThemeMode = ThemePrefs.SYSTEM;
 
+    private void logRotation(String event) {
+        android.content.res.Configuration config = getResources().getConfiguration();
+        int rotation = getWindowManager().getDefaultDisplay().getRotation();
+        android.util.Log.i("iDroid-Rotation", "SetupActivity " + event
+                + " orientation=" + config.orientation + " rotation=" + rotation
+                + " changing=" + isChangingConfigurations()
+                + " step=" + step + " gpuRunning=" + (gpuProbe != null && gpuProbe.running)
+                + " gpuDevice=" + (gpuProbe == null ? "null" : gpuProbe.device)
+                + " gpuResult=" + (gpuProbe == null ? "null" : gpuProbe.result));
+    }
+
     @Override
     protected void attachBaseContext(android.content.Context base) {
         appliedThemeMode = ThemePrefs.mode(base);
@@ -77,6 +88,8 @@ public final class SetupActivity extends Activity {
     @Override
     protected void onCreate(Bundle saved) {
         super.onCreate(saved);
+        logRotation("onCreate saved=" + (saved != null) + " retained="
+                + (getLastNonConfigurationInstance() instanceof GpuProbeState));
         Object retained = getLastNonConfigurationInstance();
         gpuProbe = retained instanceof GpuProbeState
                 ? (GpuProbeState) retained : new GpuProbeState();
@@ -150,17 +163,20 @@ public final class SetupActivity extends Activity {
         out.putString("step", step.name());
         out.putBoolean("phantomCommands", phantomCommands);
         out.putBoolean("firmwareNext", firmwareNext);
+        logRotation("onSaveInstanceState");
     }
 
     @Override
     public Object onRetainNonConfigurationInstance() {
         gpuProbe.detach(this);
+        logRotation("onRetainNonConfigurationInstance");
         return gpuProbe;
     }
 
     @Override
     protected void onResume() {
         super.onResume();
+        logRotation("onResume");
         if (!isFinishing() && (AppLanguage.needsRefresh(this)
                 || appliedThemeMode != ThemePrefs.mode(this))) {
             recreate();
@@ -182,6 +198,7 @@ public final class SetupActivity extends Activity {
     @Override
     protected void onPause() {
         main.removeCallbacks(tick);
+        logRotation("onPause");
         if (immersive != null) immersive.cancel();
         super.onPause();
     }
@@ -546,9 +563,11 @@ public final class SetupActivity extends Activity {
         if (gpuProbe.device != current && !gpuProbe.running) gpuProbe.clear();
         if (gpuProbe.result != null || gpuProbe.running) return;
         gpuProbe.start(getApplicationContext(), current);
+        logRotation("GPU probe requested device=" + current);
     }
 
     private void onGpuProbeFinished() {
+        logRotation("GPU probe finished");
         if (isFinishing() || isDestroyed()) return;
         if (gpuProbe.device != Device.current(this)) {
             askGpu(); // The selected device changed while the previous probe was running.
