@@ -242,6 +242,7 @@ public final class SettingsActivity extends Activity {
         volatile int stage = PROBING;
         volatile String desiredSpec;
         volatile String runningSpec;
+        volatile boolean restartNeeded;
         volatile String error;
         boolean delivered;
     }
@@ -3238,6 +3239,7 @@ public final class SettingsActivity extends Activity {
         new Thread(() -> {
             String runningSpec = Kernel.probeRunningMacPanelSpec(app);
             operation.runningSpec = runningSpec;
+            operation.restartNeeded = BootStats.macDesktopRestartNeeded(runningSpec, operation.desiredSpec);
             operation.stage = MacRestartOperation.CONFIRMATION;
             SettingsActivity target = activeInstance();
             if (target != null) target.runOnUiThread(() -> deliverMacRestartOperation(target));
@@ -3250,6 +3252,11 @@ public final class SettingsActivity extends Activity {
         if (operation == null || target.isFinishing() || target.isDestroyed()) return;
 
         if (operation.stage == MacRestartOperation.CONFIRMATION) {
+            if (!operation.restartNeeded) {
+                macRestartOperation = null;
+                target.openMainActivity();
+                return;
+            }
             if (target.macRestartPromptShown) return;
             target.macRestartPromptShown = true;
             String body = operation.runningSpec == null || operation.runningSpec.isEmpty()
