@@ -3308,7 +3308,6 @@ public final class SettingsActivity extends Activity {
                         target.macRestartPromptShown = false;
                         if (!target.isFinishing() && !target.isDestroyed()) target.render();
                     })
-                    .setOnDismissListener(d -> target.macRestartPromptShown = false)
                     .setNegativeButton(R.string.mac_desktop_open_without_restart, (d, w) -> {
                         if (macRestartOperation != operation) return;
                         macRestartOperation = null;
