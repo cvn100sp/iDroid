@@ -207,8 +207,8 @@ public final class SettingsActivity extends Activity {
         deliverMacRestartOperation(this);
         SileoOperation sileo = sileoOperation;
         if (sileo != null) {
-            if (sileo.finished) finishSileoOperation(sileo);
-            else syncSileoProgress();
+            if (sileo.finished && page == Page.APPS) finishSileoOperation(sileo);
+            else if (!sileo.finished) syncSileoProgress();
         }
         if (page == Page.ABOUT) {
             if (updateDetail != null && (checking || updateFinished)) applyUpdateResult(updateDetail);
@@ -1637,10 +1637,10 @@ public final class SettingsActivity extends Activity {
     }
 
     private void finishSileoOperation(SileoOperation operation) {
-        if (sileoOperation != operation) return;
+        if (sileoOperation != operation || page != Page.APPS
+                || isFinishing() || isDestroyed()) return;
         dismissSileoProgress();
         sileoOperation = null;
-        if (isFinishing() || isDestroyed() || page != Page.APPS) return;
         if (operation.error == null && !operation.cancelled.get()) {
             render();
         } else if (operation.error != null && !operation.cancelled.get()) {
