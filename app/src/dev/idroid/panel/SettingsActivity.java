@@ -205,7 +205,11 @@ public final class SettingsActivity extends Activity {
         resumedInstance = new java.lang.ref.WeakReference<>(this);
         deliverSafeBootResult(this);
         deliverMacRestartOperation(this);
-        syncSileoProgress();
+        SileoOperation sileo = sileoOperation;
+        if (sileo != null) {
+            if (sileo.finished) finishSileoOperation(sileo);
+            else syncSileoProgress();
+        }
         if (page == Page.ABOUT) {
             if (updateDetail != null && (checking || updateFinished)) applyUpdateResult(updateDetail);
             deliverPendingUpdateOffer(this);
@@ -3256,10 +3260,16 @@ public final class SettingsActivity extends Activity {
         render();
 
         new Thread(() -> {
-            String runningSpec = Kernel.probeRunningMacPanelSpec(app);
-            operation.runningSpec = runningSpec;
-            operation.restartNeeded = BootStats.macDesktopRestartNeeded(runningSpec, operation.desiredSpec);
-            operation.stage = MacRestartOperation.CONFIRMATION;
+            try {
+                String runningSpec = Kernel.probeRunningMacPanelSpec(app);
+                operation.runningSpec = runningSpec;
+                operation.restartNeeded = BootStats.macDesktopRestartNeeded(runningSpec, operation.desiredSpec);
+                operation.stage = MacRestartOperation.CONFIRMATION;
+            } catch (RuntimeException e) {
+                operation.error = e.getMessage() == null
+                        ? e.getClass().getSimpleName() : e.getMessage();
+                operation.stage = MacRestartOperation.FINISHED;
+            }
             SettingsActivity target = activeInstance();
             if (target != null) target.runOnUiThread(() -> deliverMacRestartOperation(target));
         }, "probe-mac").start();
@@ -3284,6 +3294,13 @@ public final class SettingsActivity extends Activity {
             Dialogs.danger(Dialogs.builder(target)
                     .setTitle(target.getString(R.string.mac_desktop_restart_title, operation.desiredSpec))
                     .setMessage(body)
+                    .setOnCancelListener(d -> {
+                        if (macRestartOperation != operation
+                                || operation.stage != MacRestartOperation.CONFIRMATION) return;
+                        macRestartOperation = null;
+                        target.macRestartPromptShown = false;
+                        if (!target.isFinishing() && !target.isDestroyed()) target.render();
+                    })
                     .setNegativeButton(R.string.mac_desktop_open_without_restart, (d, w) -> {
                         if (macRestartOperation != operation) return;
                         macRestartOperation = null;
