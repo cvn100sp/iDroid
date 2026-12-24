@@ -606,24 +606,37 @@ public final class SetupActivity extends Activity {
                 result = null;
             }
             new Thread(() -> {
-                Gpu.Probe answer = Gpu.probe(app);
-                SetupActivity activity;
-                synchronized (GpuProbeState.this) {
-                    result = answer;
-                    running = false;
-                    activity = owner.get();
+                Gpu.Probe answer;
+                try {
+                    answer = Gpu.probe(app);
+                } catch (RuntimeException e) {
+                    android.util.Log.e("iDroid-GPU", "GPU probe failed", e);
+                    answer = Gpu.Probe.FAILED;
                 }
-                if (activity != null) {
-                    activity.main.post(() -> {
-                        if (activity.gpuProbe == this) activity.onGpuProbeFinished();
-                    });
-                }
+                final Gpu.Probe completed = answer;
+                new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> {
+                    SetupActivity activity;
+                    synchronized (GpuProbeState.this) {
+                        result = completed;
+                        running = false;
+                        activity = owner.get();
+                    }
+                    if (activity != null && !activity.isFinishing() && !activity.isDestroyed()
+                            && activity.gpuProbe == this) {
+                        activity.onGpuProbeFinished();
+                    }
+                });
             }, "gpu probe").start();
         }
     }
 
     private void gpu() {
-        Gpu.Probe gpu = gpuProbe.result;
+        Gpu.Probe gpu;
+        Device probedDevice;
+        synchronized (gpuProbe) {
+            gpu = gpuProbe.result;
+            probedDevice = gpuProbe.device;
+        }
         title.setText(words(getText(R.string.gpu_title)));
         if (bootRefused()) text(body, words(getText(R.string.gpu_start_failed)), 16, WHITE);
         else if (gpu != Gpu.Probe.FAILED) text(body, getString(R.string.gpu_body), 16, WHITE);
@@ -642,7 +655,7 @@ public final class SetupActivity extends Activity {
             return;
         }
         askGpu();
-        if (gpuProbe.result == null || gpuProbe.device != Device.current(this)) {
+        if (gpu == null || probedDevice != Device.current(this)) {
             ProgressBar spinner = new ProgressBar(this);
             spinner.setIndeterminateTintList(ColorStateList.valueOf(GREEN));
             body.addView(spinner, wrap(dp(16)));
